@@ -13,6 +13,8 @@ services:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
       - GF_NEWS_NEWS_FEED_ENABLED=false
+      - GF_EXPLORE_ENABLED=true
+      - GF_VIEWERS_CAN_EDIT=true
     volumes:
       - lgtm-data:/data
       - lgtm-grafana:/otel-lgtm/grafana/data
