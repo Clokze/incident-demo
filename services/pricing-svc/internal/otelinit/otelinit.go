@@ -23,9 +23,9 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
-// deltaTemporality returns DeltaTemporality for all instrument kinds.
-func deltaTemporality(_ metric.InstrumentKind) metricdata.Temporality {
-	return metricdata.DeltaTemporality
+// cumulativeTemporality returns CumulativeTemporality for all instrument kinds.
+func cumulativeTemporality(_ metric.InstrumentKind) metricdata.Temporality {
+	return metricdata.CumulativeTemporality
 }
 
 // Setup initializes OTel traces, metrics, and logs, returning a shutdown function.
@@ -63,7 +63,7 @@ func Setup(ctx context.Context, serviceName string) (func(context.Context) error
 
 	// --- Metrics ---
 	metricExp, err := otlpmetrichttp.New(ctx,
-		otlpmetrichttp.WithTemporalitySelector(deltaTemporality),
+		otlpmetrichttp.WithTemporalitySelector(cumulativeTemporality),
 	)
 	if err != nil {
 		_ = tp.Shutdown(ctx)

@@ -60,7 +60,7 @@ rate(http_client_pool_exhausted_total{service_name="checkout-svc"}[1m])
 
 ### LogQL — smoking-gun search
 ```
-{service_name="checkout-svc"} |~ "(?i)pool exhausted"
+{service_name="checkout-svc"} |~ "(?i)pool exhausted|pool acquire slow"
 ```
 
 ### LogQL — trace_id correlation (after finding a slow trace)

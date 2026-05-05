@@ -23,8 +23,8 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
-func deltaTemporality(_ metric.InstrumentKind) metricdata.Temporality {
-	return metricdata.DeltaTemporality
+func cumulativeTemporality(_ metric.InstrumentKind) metricdata.Temporality {
+	return metricdata.CumulativeTemporality
 }
 
 func Setup(ctx context.Context, serviceName string) (func(context.Context) error, error) {
@@ -55,7 +55,7 @@ func Setup(ctx context.Context, serviceName string) (func(context.Context) error
 	))
 
 	metricExp, err := otlpmetrichttp.New(ctx,
-		otlpmetrichttp.WithTemporalitySelector(deltaTemporality),
+		otlpmetrichttp.WithTemporalitySelector(cumulativeTemporality),
 	)
 	if err != nil {
 		_ = tp.Shutdown(ctx)

@@ -166,6 +166,9 @@ func (s *Service) fetchPrice(ctx context.Context, sku string) (int, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, nil // SKU not in this region — treat as zero price
+	}
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("pricing-svc returned %d for sku %s", resp.StatusCode, sku)
 	}
