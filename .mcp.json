@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "grafana": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-grafana==0.11.4",
+        "--disable-write",
+        "--disable-oncall",
+        "--disable-incident",
+        "--disable-asserts",
+        "--disable-sift",
+        "--max-loki-log-limit=1000"
+      ],
+      "env": {
+        "GRAFANA_URL": "http://localhost:3000",
+        "GRAFANA_SERVICE_ACCOUNT_TOKEN": "${GRAFANA_TOKEN}"
+      }
+    }
+  }
+}
