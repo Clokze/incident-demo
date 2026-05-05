@@ -1,0 +1,84 @@
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.11.5
+    container_name: lgtm
+    ports:
+      - "3000:3000"   # Grafana UI
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "3100:3100"   # Loki HTTP API (mcp-grafana queries through Grafana, but exposing helps debugging)
+      - "3200:3200"   # Tempo HTTP API + built-in MCP at /api/mcp
+      - "9090:9090"   # Prometheus
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_NEWS_NEWS_FEED_ENABLED=false
+    volumes:
+      - lgtm-data:/data
+      - lgtm-grafana:/otel-lgtm/grafana/data
+    healthcheck:
+      test: ["CMD", "cat", "/tmp/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pricing
+      POSTGRES_PASSWORD: pricing
+      POSTGRES_DB: pricing
+    volumes:
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - pg-data:/var/lib/postgresql/data
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pricing"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pricing-svc:
+    build: ./services/pricing-svc
+    environment:
+      OTEL_SERVICE_NAME: pricing-svc
+      OTEL_RESOURCE_ATTRIBUTES: service.namespace=demo,deployment.environment=demo,service.version=${SERVICE_VERSION},incident.id=${INCIDENT_ID}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      DATABASE_URL: postgres://pricing:pricing@postgres:5432/pricing?sslmode=disable
+      HOSTNAME: pricing-svc
+    depends_on:
+      lgtm: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    ports: ["8081:8081"]
+
+  checkout-svc:
+    build: ./services/checkout-svc
+    environment:
+      OTEL_SERVICE_NAME: checkout-svc
+      OTEL_RESOURCE_ATTRIBUTES: service.namespace=demo,deployment.environment=demo,service.version=${SERVICE_VERSION},incident.id=${INCIDENT_ID}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      PRICING_URL: http://pricing-svc:8081
+      BUGGY_NPLUS1: "${BUGGY_NPLUS1:-false}"
+      HOSTNAME: checkout-svc
+    depends_on:
+      pricing-svc: { condition: service_started }
+    ports: ["8080:8080"]
+
+  loadgen:
+    image: grafana/k6:0.55.0
+    command: ["run", "/scripts/checkout.js"]
+    volumes: ["./loadgen:/scripts:ro"]
+    depends_on:
+      checkout-svc: { condition: service_started }
+    environment:
+      CHECKOUT_URL: http://checkout-svc:8080
+    restart: unless-stopped
+
+volumes:
+  lgtm-data:
+  lgtm-grafana:
+  pg-data:
