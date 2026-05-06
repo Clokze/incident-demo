@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "uvx",
       "args": [
-        "--from", "mcp-grafana==0.11.4",
+        "--from", "mcp-grafana",
         "mcp-grafana",
         "--disable-write",
         "--disable-oncall",

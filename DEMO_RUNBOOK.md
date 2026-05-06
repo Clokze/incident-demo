@@ -11,8 +11,8 @@
 | Beat | Target | Hard cap |
 |---|---|---|
 | 1. Setup the scene | 0:30 | 1:00 |
-| 2. Triage prompt | 2:30 | 3:30 |
-| 3. Slow trace + pivot | 3:00 | 4:00 |
+| 2. Triage prompt | 3:00 | 4:00 |
+| 3. Slow trace + pivot | 1:00 | 2:00 |
 | 4. Smoking gun in logs | 2:00 | 3:00 |
 | 5. Synthesis | 2:00 | 2:30 |
 | 6. Close | 1:00 | 1:30 |
@@ -53,7 +53,7 @@ Tick these off before leaving the green room. If any fails, fix or fall back to 
 
 - [ ] `docker compose ps` — all 5 services up (lgtm, postgres, pricing-svc, checkout-svc, loadgen)
 - [ ] `./scripts/verify-stack.sh` — exits 0
-- [ ] Grafana open at `http://localhost:3000` (anonymous Viewer, no login needed)
+- [ ] Grafana open at `http://localhost:3000` (anonymous Editor, no login needed)
 - [ ] Grafana tab 1: Explore -> Loki datasource pre-selected
 - [ ] Grafana tab 2: Explore -> Tempo datasource
 - [ ] Terminal 1 (the demo terminal): clean, large font (18pt+), `claude` already launched in the demo repo, `/mcp` confirms grafana MCP loaded with tools listed
@@ -75,7 +75,7 @@ Tick these off before leaving the green room. If any fails, fix or fall back to 
 
 **You do:**
 - In Claude Code: type `/mcp` and Enter.
-- Audience sees the grafana MCP listed with its tool inventory (query_prometheus, query_loki_logs, query_tempo_search, etc).
+- Audience sees the grafana MCP listed with its tool inventory (query_prometheus, query_loki_logs, etc).
 
 **Then:**
 > "Pretend my pager just went off. Checkout latency is through the roof. I have no idea what's wrong. I'm going to ask one question."
@@ -87,7 +87,7 @@ Tick these off before leaving the green room. If any fails, fix or fall back to 
 
 ---
 
-### Beat 2 — Triage (2:30)
+### Beat 2 — Triage (3:00)
 
 **Verbatim prompt:**
 
@@ -98,30 +98,33 @@ Find the top error patterns in logs. Identify the slowest representative
 trace. Tell me what you'd investigate next.
 ```
 
-**Intent:** Trigger the full triage workflow. The agent calls metrics-analyst, log-analyst, trace-analyst sub-agents via task delegation.
+**Intent:** Trigger the full triage workflow. The agent dispatches three sub-agents in parallel (metrics-analyst, log-analyst, trace-analyst).
 
-**What the audience should see:**
-- Tool calls scrolling: `query_prometheus`, `query_loki_logs`, `query_tempo_search`.
-- Sub-agent invocations (look for "Task" tool calls to log-analyst, metrics-analyst, trace-analyst).
-- Final summary identifying:
-  - p99 latency spiked (was ~100ms, now 5-10s)
-  - `http_client_pool_queue_depth` at 50-80 (maxed)
-  - "pool acquire slow" warning logs with ~1700ms wait times
-  - Deploy version `1.1.0-buggy` in resource attributes
+**What the audience should see (tested — this is what actually happens):**
+- Three sub-agents dispatched in parallel: `metrics-analyst`, `log-analyst`, `trace-analyst`. The collapsed summary line shows `3 agents finished` with tool use counts.
+- The trace-analyst sub-agent will **fail to find Tempo tools** in MCP — this is expected. The orchestrator falls back to querying Tempo directly via `curl` to `localhost:3200`.
+- A summary table with golden signals: p99 at 10s, error rate 99.8% (502s), pool queue depth 20-99.
+- The two log error signatures: "failed to fetch prices" (ERROR) and "pricing pool acquire slow" (WARN) with `queue_depth=20`, `waited_ms` up to 1747.
+- Slowest trace with `fetchPricesNPlus1` → sequential `fetchPrice` spans.
+
+**Tested timing:** ~2 min 55 sec. Usually lands under 3 minutes.
 
 **You narrate, don't read:**
-> "Notice it hit Prometheus first for golden signals — rate, latency, errors, saturation. Then Loki for error patterns. Then Tempo for a representative trace. Three signals, one pass."
+> "It dispatched three sub-agents in parallel — one for metrics, one for logs, one for traces. Each runs in its own context so the orchestrator doesn't blow through its context window. Watch the summary roll in."
+
+**After the trace-analyst fallback:**
+> "The trace sub-agent couldn't find the Tempo tools — so the orchestrator fell back to querying Tempo's HTTP API directly. That's the agent adapting in real time."
 
 **Common stalls:**
 - *Agent picks the wrong time range.* Let it finish — it'll adjust.
 - *Agent dumps raw metric results without summarizing.* Let it finish, it usually summarizes at the end.
-- *Agent calls a disabled tool (Sift, Incident) that errors.* Narrate: "Those tools are for Grafana Cloud — we disabled them explicitly in the MCP config so they don't confuse the model."
+- *Trace sub-agent fails and agent uses curl.* This is the expected path. Don't worry about it — narrate it as adaptive behavior.
 
-**Bail-out:** if past 3:30, prompt: `Skip the rest. Show me the slowest trace_id from Tempo for checkout-svc in the last 15 minutes.` Jump to Beat 3.
+**Bail-out:** if past 4:00, prompt: `Skip the rest. Show me the slowest trace_id from Tempo for checkout-svc in the last 15 minutes.` Jump to Beat 3.
 
 ---
 
-### Beat 3 — Slow trace + manual Grafana click (3:00)
+### Beat 3 — Slow trace + manual Grafana click (1:00)
 
 **Verbatim prompt:**
 
@@ -130,13 +133,19 @@ Pull the slowest trace from the last 15 minutes for checkout-svc.
 List the spans in order with their durations and parent service.
 ```
 
-**Intent:** Get the agent to surface a trace_id. The trace shows the N+1 pattern: 10 child spans to pricing-svc, each ~250ms.
+**Intent:** Get the agent to surface a trace_id with a full span breakdown.
 
-**What audience sees:** a span tree showing:
-- Root: `checkout-svc` total 3-7 seconds
-- Child: `fetchPricesNPlus1` span
-- 10 grandchildren: `fetchPrice` spans to pricing-svc, each 200-300ms
-- Under each: `sql.conn.query` span at ~250ms (the unindexed seq scan)
+**What audience actually sees (tested):**
+- Agent runs a single `curl` to Tempo's search API, then fetches the slowest trace.
+- A table showing all spans sorted by duration. Version `1.1.0-buggy` visible on every span.
+- Root span: `checkout-svc` at 5-11 seconds
+- `fetchPricesNPlus1` wrapping 4-10 sequential `fetchPrice` calls (depends on SKU dedup — cart has 10 lines but random SKUs may repeat)
+- Each `fetchPrice` at 1-2 seconds (pool wait + query time)
+- Two spans often hit exactly 2001ms — the 2-second client timeout
+- `pricing-svc` spans showing `sql.conn.query` at 373-593ms — the unindexed seq scan
+- Gap between `fetchPrice` duration and `sql.conn.query` is pool queue wait (800-1400ms)
+
+**Tested timing:** ~34 seconds.
 
 **MANUAL GRAFANA CLICK (the visual punch):**
 
@@ -147,7 +156,7 @@ After the agent prints the trace breakdown, switch to Grafana tab 2 (Tempo Explo
 - Wait for the waterfall to render.
 
 **You say:**
-> "Same data the agent just described. Ten sequential calls to pricing-svc. Each one doing a full table scan on 2 million rows because there's no index on SKU. The agent wrote the conclusion — but the waterfall makes it visceral."
+> "Same data the agent just described. Sequential calls to pricing-svc — you can see them stacked in the waterfall. Each one waiting for a pool slot, then doing a full table scan. The agent wrote the conclusion — but the waterfall makes it visceral."
 
 This is a 20-second beat. **Do not click around the trace exploring spans.** Switch back to terminal.
 
@@ -169,10 +178,8 @@ Sort ascending by timestamp. Highlight any error or warning lines.
 **What audience sees:**
 - LogQL query: `{service_namespace="demo"} | trace_id="..."`
 - Log lines sorted chronologically, showing:
-  - INFO: pricing-svc handling request
   - WARN: "pricing pool acquire slow" with `waited_ms=1700`, `queue_depth=20`
-  - ERROR (if timeout hit): "pricing pool exhausted: request abandoned"
-  - ERROR: "failed to fetch prices"
+  - ERROR: "failed to fetch prices" with `Client.Timeout exceeded while awaiting headers`
 
 **You say:**
 > "There's the smoking gun. `pool acquire slow`, waited 1700 milliseconds, queue depth maxed at 20. Twenty connections, two hundred requests per second trying to get through. The agent didn't have to grep — it followed the trace_id. Metrics told us *something* was slow. The trace told us *what* was slow. The logs tell us *why*."
@@ -197,12 +204,19 @@ cause, the contributing factor, and what made the system vulnerable.
 Cite the specific queries and trace_id you used as evidence.
 ```
 
-**Intent:** The payoff. The agent writes a paragraph that names:
-- **Immediate cause:** version 1.1.0-buggy introduced per-line pricing calls (N+1 pattern) where there was previously a single batch call
-- **Pool exhaustion:** 20 req/s x 10 SKUs = 200 concurrent calls against a 20-connection pool
-- **Contributing factor:** missing index on `prices(sku)` causing ~250ms sequential scans that wouldn't matter with the batch path but become fatal with N+1
+**Intent:** The payoff. The agent writes a paragraph that names everything.
 
-**What audience sees:** a 4-6 sentence paragraph naming both the N+1 immediate cause AND the missing index contributing cause. Should mention `checkout-svc`, `1.1.0-buggy`, the 20-connection pool, the 2M-row table scan.
+**What actually came out (tested):**
+The agent produced a single dense paragraph that named:
+- The deploy of `1.1.0-buggy` introducing `fetchPricesNPlus1`
+- The N+1 math: 20 req/s x 10 carts = 200 calls against 20-slot pool
+- Pool queue depth 55-99 citing the PromQL metric
+- Acquire wait 1747ms citing the Loki log with exact field values
+- p99 climbing from ~100ms to 10s citing the histogram_quantile query
+- The representative trace_id and its 6.97s duration
+- The gap between fetchPrice time and sql.conn.query time as pool wait evidence
+- Missing index on `prices(sku)` as contributing factor — invisible under batch, fatal under N+1
+- The vulnerability: tight pool + unindexed table + feature flag without load testing
 
 **You read the paragraph aloud, slowly.** Don't paraphrase. The whole point is that the agent's words *are* the deliverable.
 
@@ -216,7 +230,7 @@ Cite the specific queries and trace_id you used as evidence.
 **You say:**
 > "Three things to take away."
 >
-> "First — what you just watched was investigation, not remediation. The agent never touched anything. Read-only MCP, permission hooks blocking destructive commands, Viewer service account."
+> "First — what you just watched was investigation, not remediation. The agent never touched anything. Read-only MCP, permission hooks blocking destructive commands, Editor service account with no write tools."
 >
 > "Second — the correlation pivot. Metrics to traces to logs, joined by trace_id. That's not magic — that's OpenTelemetry doing what it was designed to do. The agent just knows to follow the thread."
 >
@@ -234,11 +248,13 @@ Switch back to slide deck.
 |---|---|
 | Agent stalls > 30s on a single tool call | Ctrl+C. Say "network latency." Re-prompt with: `Try again. Query prometheus directly for http_client_pool_queue_depth{service_name="checkout-svc"}` |
 | Tool call returns auth error or 401 | Token expired or Grafana restarted. Ctrl+C, narrate: "the service account token expired — this is exactly why we use short-lived tokens." Switch to backup video. |
+| Trace sub-agent can't find Tempo tools | **This is expected.** The orchestrator will fall back to `curl` against the Tempo HTTP API. Narrate it as adaptive behavior, not a failure. |
 | Grafana shows "no data" in Explore | LGTM container may have restarted. Check `docker compose ps`. If unhealthy, switch to backup video. |
 | Agent confidently states wrong root cause | Don't correct mid-flow. Note it. Address in Beat 6: "Did you catch that? It said X. That's actually wrong. This is why the transcript matters — you read it critically." Turns failure into teaching moment. |
 | k6 loadgen stopped / not generating traffic | `docker compose restart loadgen`. If no pool saturation after 90s, switch to backup video. |
 | Agent goes down wrong path for > 60s | Ctrl+C. Re-prompt with explicit direction: `Skip that. The pool metrics are the key signal. Query http_client_pool_queue_depth and http_client_pool_acquire_wait for checkout-svc.` |
 | Pool exhaustion logs not appearing | The "pool acquire slow" warnings ARE the smoking gun. If neither slow nor exhausted logs appear, the incident hasn't built up enough. Wait longer or say "the saturation is still building" and show the queue_depth metric climbing instead. |
+| MCP server fails to connect | Run `/mcp`, select Reconnect. If still fails, check: is Grafana up? (`curl localhost:3000/api/health`). Is the token valid? Recreate with `./scripts/setup-grafana.sh` and update `.env`. Restart Claude Code. |
 | Total demo failure | Switch to backup video. Narrate over it. The audience won't hold it against you — they'll hold it against you if you flail. |
 
 **Backup video shortcut:** Cmd+Tab to the video player (pre-loaded, paused on first frame). Play. Narrate as if it's live. The video runs ~9 minutes — leaves time for Beat 6.
@@ -255,12 +271,15 @@ Switch back to slide deck.
 | The bug | Version 1.1.0 switched from batch pricing call to per-SKU (N+1) |
 | Pool limit | `MaxConnsPerHost: 20` in checkout-svc HTTP transport |
 | Why it saturates | 20 req/s x 10 SKUs = 200 calls/s, each taking ~250ms = 50 concurrent needed, only 20 available |
-| Contributing factor | No index on `prices(sku)` — 2M-row seq scan takes ~250ms per query |
+| Contributing factor | No index on `prices(sku)` — 2M-row seq scan takes 250-600ms per query |
 | Why it was hidden | Batch path does 1 query with `ANY($1)` — same seq scan but only once per checkout |
 | Telemetry stack | Grafana otel-lgtm (Loki + Grafana + Tempo + Prometheus all-in-one) |
 | OTel export | OTLP HTTP/protobuf to port 4318, cumulative temporality metrics |
-| Agent access | mcp-grafana with `--disable-write`, Viewer service account, permission hooks blocking destructive commands |
+| Agent access | mcp-grafana with `--disable-write`, Editor service account (for Explore access), permission hooks blocking destructive commands |
 | Load generator | k6 at 20 req/s, 10-line carts, constant-arrival-rate for 60 minutes |
+| Tempo access | MCP doesn't expose Tempo tools; agent falls back to `curl localhost:3200/api/search` |
+| Trace shape | `fetchPricesNPlus1` -> 4-10 `fetchPrice` spans (depends on SKU dedup), each 1-2s |
+| Client timeout | 2 seconds — fetchPrice spans often hit exactly 2001ms |
 
 ---
 
